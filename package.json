@@ -1,0 +1,32 @@
+{
+  "name": "vm-mcp-server",
+  "version": "0.1.0",
+  "description": "Zero-dependency Model Context Protocol (MCP) server for read-only VictoriaMetrics observability",
+  "type": "module",
+  "main": "./src/server.mjs",
+  "bin": {
+    "vm-mcp-server": "./bin/vm-mcp-server.mjs"
+  },
+  "scripts": {
+    "start": "node ./bin/vm-mcp-server.mjs",
+    "test": "node --test"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "victoriametrics",
+    "metricsql",
+    "promql",
+    "observability"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ]
+}
