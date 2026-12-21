@@ -108,6 +108,34 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'vm_label_values',
+    description:
+      'List unique values for a metric label via VictoriaMetrics /api/v1/label/<label>/values.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        label: {
+          type: 'string',
+          description: 'Label name to query values for (e.g. "instance", "job", "__name__").',
+        },
+        match: {
+          type: 'string',
+          description: 'Optional series selector to filter label values (passed as match[]).',
+        },
+        start: {
+          type: 'string',
+          description: 'Optional start timestamp (RFC3339, Unix seconds, or relative duration).',
+        },
+        end: {
+          type: 'string',
+          description: 'Optional end timestamp (RFC3339, Unix seconds, or relative duration).',
+        },
+      },
+      required: ['label'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 class InvalidParamsError extends Error {
@@ -282,6 +310,20 @@ export async function callTool(name, args = {}, config = getConfig(), fetchImpl 
       data = await vmRequest(
         '/api/v1/status/tsdb',
         { topN: topN !== undefined ? String(topN) : undefined },
+        config,
+        fetchImpl
+      );
+      break;
+    }
+
+    case 'vm_label_values': {
+      const label = requireNonEmptyString(args, 'label');
+      const match = optionalString(args, 'match');
+      const start = optionalString(args, 'start');
+      const end = optionalString(args, 'end');
+      data = await vmRequest(
+        `/api/v1/label/${encodeURIComponent(label)}/values`,
+        { 'match[]': match, start, end },
         config,
         fetchImpl
       );

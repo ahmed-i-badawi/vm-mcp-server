@@ -11,6 +11,7 @@ Read-only Model Context Protocol (MCP) server for VictoriaMetrics over stdio. Re
 | `vm_active_alerts` | `GET /api/v1/alerts` | Lists alerts from VictoriaMetrics or `vmalert`, optionally filtered by `state` (`firing`, `pending`, `inactive`) |
 | `vm_alerting_rules` | `GET /api/v1/rules` | Lists alerting and recording rule groups, optionally filtered by `type` (`alert` or `record`) |
 | `vm_tsdb_status` | `GET /api/v1/status/tsdb` | Returns TSDB series and cardinality statistics, with optional `topN` |
+| `vm_label_values` | `GET /api/v1/label/<label>/values` | Lists unique values for `label`, with optional `match`, `start`, and `end` |
 
 ## Environment variables
 

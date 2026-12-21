@@ -110,6 +110,15 @@ describe('vm-mcp-server', () => {
             })
           );
           break;
+        case '/api/v1/label/job/values':
+        case '/api/v1/label/__name__/values':
+          res.end(
+            JSON.stringify({
+              status: 'success',
+              data: ['prometheus', 'victoriametrics'],
+            })
+          );
+          break;
         default:
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ status: 'error', error: 'not found' }));
@@ -207,6 +216,36 @@ describe('vm-mcp-server', () => {
     assert.equal(JSON.parse(tsdbRes.content[0].text).data.totalSeries, 42);
   });
 
+  it('executes vm_label_values with required label and optional filters', async () => {
+    const config = getConfig({ VM_URL: baseUrl });
+
+    const basicRes = await callTool('vm_label_values', { label: 'job' }, config);
+    assert.equal(lastRequest.pathname, '/api/v1/label/job/values');
+    assert.deepEqual(lastRequest.searchParams, {});
+    assert.deepEqual(JSON.parse(basicRes.content[0].text).data, [
+      'prometheus',
+      'victoriametrics',
+    ]);
+
+    const filteredRes = await callTool(
+      'vm_label_values',
+      { label: '__name__', match: '{job="prometheus"}', start: '-1h', end: 'now' },
+      config
+    );
+    assert.equal(lastRequest.pathname, '/api/v1/label/__name__/values');
+    assert.deepEqual(lastRequest.searchParams, {
+      'match[]': '{job="prometheus"}',
+      start: '-1h',
+      end: 'now',
+    });
+    assert.equal(JSON.parse(filteredRes.content[0].text).status, 'success');
+
+    await assert.rejects(
+      () => callTool('vm_label_values', {}, config),
+      (err) => err.code === -32602
+    );
+  });
+
   it('handles JSON-RPC lifecycle, errors, and stdio end-to-end', async () => {
     const server = createServer({ config: getConfig({ VM_URL: baseUrl }) });
     const pingRes = await server.handleMessage({ jsonrpc: '2.0', id: 99, method: 'ping' });
@@ -262,7 +301,14 @@ describe('vm-mcp-server', () => {
       assert.equal(list.result.tools.length, TOOLS.length);
       assert.deepEqual(
         list.result.tools.map((t) => t.name),
-        ['vm_query_instant', 'vm_query_range', 'vm_active_alerts', 'vm_alerting_rules', 'vm_tsdb_status']
+        [
+          'vm_query_instant',
+          'vm_query_range',
+          'vm_active_alerts',
+          'vm_alerting_rules',
+          'vm_tsdb_status',
+          'vm_label_values',
+        ]
       );
 
       const call = await send({
