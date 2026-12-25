@@ -136,6 +136,16 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'vm_series_count',
+    description:
+      'Return the total number of time series in VictoriaMetrics via /api/v1/series/count.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
 ];
 
 class InvalidParamsError extends Error {
@@ -327,6 +337,11 @@ export async function callTool(name, args = {}, config = getConfig(), fetchImpl 
         config,
         fetchImpl
       );
+      break;
+    }
+
+    case 'vm_series_count': {
+      data = await vmRequest('/api/v1/series/count', {}, config, fetchImpl);
       break;
     }
 

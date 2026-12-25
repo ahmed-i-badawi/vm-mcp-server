@@ -119,6 +119,14 @@ describe('vm-mcp-server', () => {
             })
           );
           break;
+        case '/api/v1/series/count':
+          res.end(
+            JSON.stringify({
+              status: 'success',
+              data: [42],
+            })
+          );
+          break;
         default:
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ status: 'error', error: 'not found' }));
@@ -246,6 +254,16 @@ describe('vm-mcp-server', () => {
     );
   });
 
+  it('executes vm_series_count', async () => {
+    const config = getConfig({ VM_URL: baseUrl });
+    const res = await callTool('vm_series_count', {}, config);
+    assert.equal(lastRequest.pathname, '/api/v1/series/count');
+    assert.deepEqual(lastRequest.searchParams, {});
+    const parsed = JSON.parse(res.content[0].text);
+    assert.equal(parsed.status, 'success');
+    assert.deepEqual(parsed.data, [42]);
+  });
+
   it('handles JSON-RPC lifecycle, errors, and stdio end-to-end', async () => {
     const server = createServer({ config: getConfig({ VM_URL: baseUrl }) });
     const pingRes = await server.handleMessage({ jsonrpc: '2.0', id: 99, method: 'ping' });
@@ -308,6 +326,7 @@ describe('vm-mcp-server', () => {
           'vm_alerting_rules',
           'vm_tsdb_status',
           'vm_label_values',
+          'vm_series_count',
         ]
       );
 
