@@ -1,5 +1,7 @@
 # vm-mcp-server
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/ahmed-i-badawi-vm-mcp-server-2vsq9z?v=2b4083d800be87fa4420c28357747ae3)](https://m8ven.ai/mcp/ahmed-i-badawi-vm-mcp-server-2vsq9z?s=readme)
+
 Read-only Model Context Protocol (MCP) server for VictoriaMetrics over stdio. Requires Node.js 20 or newer.
 
 ## Tools
