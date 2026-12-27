@@ -15,6 +15,16 @@ Read-only Model Context Protocol (MCP) server for VictoriaMetrics over stdio. Re
 | `vm_tsdb_status` | `GET /api/v1/status/tsdb` | Returns TSDB series and cardinality statistics, with optional `topN` |
 | `vm_label_values` | `GET /api/v1/label/<label>/values` | Lists unique values for `label`, with optional `match`, `start`, and `end` |
 | `vm_series_count` | `GET /api/v1/series/count` | Returns the total number of time series stored in VictoriaMetrics |
+| `vm_diagnose_service` | `GET /api/v1/query`, `GET /api/v1/alerts` | Queries error rate, request rate, p99 latency, and matching active alerts for `service` over `window` (default `5m`) in parallel and returns a structured diagnosis |
+
+## Resources
+
+MCP clients can list and read the following JSON resources via `resources/list` and `resources/read`:
+
+| URI | Endpoint | Contents |
+| --- | --- | --- |
+| `vm://alerts/firing` | `GET /api/v1/alerts` | Currently firing alerts and count |
+| `vm://tsdb/top-cardinality` | `GET /api/v1/status/tsdb?topN=20` | Top 20 TSDB cardinality entries by metric and label |
 
 ## Environment variables
 

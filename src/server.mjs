@@ -2,7 +2,7 @@ import readline from 'node:readline';
 
 export const SERVER_INFO = {
   name: 'vm-mcp-server',
-  version: '0.1.0',
+  version: '0.3.0',
 };
 
 export const SUPPORTED_PROTOCOL_VERSION = '2024-11-05';
@@ -146,12 +146,57 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'vm_diagnose_service',
+    description:
+      'Run a parallel SRE health check for a service (error rate, request rate, p99 latency, and matching active alerts) and return a structured diagnosis.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        service: {
+          type: 'string',
+          description:
+            'Service name to match against service, job, app, or service_name labels.',
+        },
+        window: {
+          type: 'string',
+          description:
+            'Optional lookback window for rate and histogram queries (default: "5m", e.g. "1m", "15m", "1h").',
+        },
+      },
+      required: ['service'],
+      additionalProperties: false,
+    },
+  },
+];
+
+export const RESOURCES = [
+  {
+    uri: 'vm://alerts/firing',
+    name: 'Firing Alerts',
+    description: 'Currently firing alerts from VictoriaMetrics / vmalert (/api/v1/alerts).',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'vm://tsdb/top-cardinality',
+    name: 'TSDB Top Cardinality',
+    description:
+      'Top cardinality metrics and label statistics from VictoriaMetrics (/api/v1/status/tsdb).',
+    mimeType: 'application/json',
+  },
 ];
 
 class InvalidParamsError extends Error {
   constructor(message) {
     super(message);
     this.code = -32602;
+  }
+}
+
+class ResourceNotFoundError extends Error {
+  constructor(message) {
+    super(message);
+    this.code = -32002;
   }
 }
 
@@ -252,6 +297,146 @@ function optionalString(args, field) {
   return value;
 }
 
+const DURATION_RE = /^(?:\d+(?:ms|[smhdwy]))+$/;
+const SERVICE_LABEL_KEYS = ['service', 'job', 'app', 'service_name'];
+
+function escapePromqlString(value) {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t');
+}
+
+function validateWindow(raw) {
+  if (raw === undefined) return '5m';
+  const trimmed = raw.trim();
+  if (!trimmed || !DURATION_RE.test(trimmed)) {
+    throw new InvalidParamsError(
+      'Parameter "window" must be a valid duration such as "1m", "5m", or "1h".'
+    );
+  }
+  return trimmed;
+}
+
+function extractScalarValue(response) {
+  const raw = response?.data?.result?.[0]?.value?.[1];
+  if (raw === undefined || raw === null) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function matchesService(alert, service) {
+  const labels = alert?.labels;
+  if (!labels || typeof labels !== 'object') return false;
+  return SERVICE_LABEL_KEYS.some((key) => labels[key] === service);
+}
+
+async function diagnoseService(service, window, config, fetchImpl) {
+  const svc = escapePromqlString(service);
+  const errorRateQuery = `(sum(rate(http_requests_total{service="${svc}",status=~"5.."}[${window}])) or sum(rate(http_requests_total{job="${svc}",status=~"5.."}[${window}]))) / (sum(rate(http_requests_total{service="${svc}"}[${window}])) or sum(rate(http_requests_total{job="${svc}"}[${window}])))`;
+  const requestRateQuery = `sum(rate(http_requests_total{service="${svc}"}[${window}])) or sum(rate(http_requests_total{job="${svc}"}[${window}]))`;
+  const p99LatencyQuery = `histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{service="${svc}"}[${window}]))) or histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job="${svc}"}[${window}])))`;
+
+  const [errRes, reqRes, p99Res, alertsRes] = await Promise.allSettled([
+    vmRequest('/api/v1/query', { query: errorRateQuery }, config, fetchImpl),
+    vmRequest('/api/v1/query', { query: requestRateQuery }, config, fetchImpl),
+    vmRequest('/api/v1/query', { query: p99LatencyQuery }, config, fetchImpl),
+    vmRequest('/api/v1/alerts', {}, config, fetchImpl),
+  ]);
+
+  const errors = {};
+  if (errRes.status === 'rejected') errors.errorRate = errRes.reason?.message || String(errRes.reason);
+  if (reqRes.status === 'rejected') errors.requestRate = reqRes.reason?.message || String(reqRes.reason);
+  if (p99Res.status === 'rejected') errors.p99Latency = p99Res.reason?.message || String(p99Res.reason);
+  if (alertsRes.status === 'rejected') errors.alerts = alertsRes.reason?.message || String(alertsRes.reason);
+
+  if (Object.keys(errors).length === 4) {
+    throw new Error(Object.values(errors).join('; '));
+  }
+
+  const errorRateRatio = errRes.status === 'fulfilled' ? extractScalarValue(errRes.value) : null;
+  const errorRatePercent =
+    errorRateRatio !== null ? Number((errorRateRatio * 100).toFixed(4)) : null;
+  const requestRatePerSecond =
+    reqRes.status === 'fulfilled' ? extractScalarValue(reqRes.value) : null;
+  const p99LatencySeconds =
+    p99Res.status === 'fulfilled' ? extractScalarValue(p99Res.value) : null;
+
+  const allAlerts =
+    alertsRes.status === 'fulfilled' && Array.isArray(alertsRes.value?.data?.alerts)
+      ? alertsRes.value.data.alerts
+      : [];
+  const matchingAlerts = allAlerts.filter(
+    (alert) => (alert?.state === 'firing' || alert?.state === 'pending') && matchesService(alert, service)
+  );
+  const firingCount = matchingAlerts.filter((alert) => alert?.state === 'firing').length;
+  const pendingCount = matchingAlerts.filter((alert) => alert?.state === 'pending').length;
+
+  let status = 'unknown';
+  if (firingCount > 0 || (errorRateRatio !== null && errorRateRatio >= 0.05)) {
+    status = 'critical';
+  } else if (
+    pendingCount > 0 ||
+    (errorRateRatio !== null && errorRateRatio >= 0.01) ||
+    (p99LatencySeconds !== null && p99LatencySeconds >= 1.0)
+  ) {
+    status = 'degraded';
+  } else if (
+    requestRatePerSecond !== null ||
+    errorRateRatio !== null ||
+    p99LatencySeconds !== null
+  ) {
+    status = 'healthy';
+  }
+
+  const findings = [];
+  if (firingCount > 0) {
+    findings.push(`${firingCount} firing alert(s) matched service "${service}".`);
+  }
+  if (pendingCount > 0) {
+    findings.push(`${pendingCount} pending alert(s) matched service "${service}".`);
+  }
+  if (errorRatePercent !== null) {
+    findings.push(`5xx error rate is ${errorRatePercent.toFixed(2)}% over ${window}.`);
+  }
+  if (requestRatePerSecond !== null) {
+    findings.push(`Request rate is ${requestRatePerSecond.toFixed(2)} req/s over ${window}.`);
+  }
+  if (p99LatencySeconds !== null) {
+    findings.push(`p99 latency is ${p99LatencySeconds.toFixed(3)}s over ${window}.`);
+  }
+  if (findings.length === 0) {
+    findings.push(`No metrics or active alerts found for service "${service}" over ${window}.`);
+  }
+
+  const diagnosis = {
+    service,
+    window,
+    timestamp: new Date().toISOString(),
+    status,
+    metrics: {
+      requestRatePerSecond,
+      errorRateRatio,
+      errorRatePercent,
+      p99LatencySeconds,
+    },
+    alerts: {
+      firingCount,
+      pendingCount,
+      matching: matchingAlerts,
+    },
+    findings,
+  };
+
+  if (Object.keys(errors).length > 0) {
+    diagnosis.errors = errors;
+  }
+
+  return diagnosis;
+}
+
 export async function callTool(name, args = {}, config = getConfig(), fetchImpl = fetch) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     throw new InvalidParamsError('Tool arguments must be an object.');
@@ -345,6 +530,13 @@ export async function callTool(name, args = {}, config = getConfig(), fetchImpl 
       break;
     }
 
+    case 'vm_diagnose_service': {
+      const service = requireNonEmptyString(args, 'service').trim();
+      const window = validateWindow(optionalString(args, 'window'));
+      data = await diagnoseService(service, window, config, fetchImpl);
+      break;
+    }
+
     default:
       throw new InvalidParamsError(`Unknown tool: ${name}`);
   }
@@ -354,6 +546,57 @@ export async function callTool(name, args = {}, config = getConfig(), fetchImpl 
       {
         type: 'text',
         text: JSON.stringify(data, null, 2),
+      },
+    ],
+  };
+}
+
+export async function readResource(uri, config = getConfig(), fetchImpl = fetch) {
+  if (typeof uri !== 'string' || uri.trim() === '') {
+    throw new InvalidParamsError('Invalid params: missing resource uri');
+  }
+
+  let payload;
+  switch (uri) {
+    case 'vm://alerts/firing': {
+      const res = await vmRequest('/api/v1/alerts', {}, config, fetchImpl);
+      const alerts = Array.isArray(res?.data?.alerts)
+        ? res.data.alerts.filter((alert) => alert?.state === 'firing')
+        : [];
+      payload = {
+        uri,
+        count: alerts.length,
+        alerts,
+      };
+      break;
+    }
+
+    case 'vm://tsdb/top-cardinality': {
+      const topN = 20;
+      const res = await vmRequest(
+        '/api/v1/status/tsdb',
+        { topN: String(topN) },
+        config,
+        fetchImpl
+      );
+      payload = {
+        uri,
+        topN,
+        data: res?.data ?? res,
+      };
+      break;
+    }
+
+    default:
+      throw new ResourceNotFoundError(`Resource not found: ${uri}`);
+  }
+
+  return {
+    contents: [
+      {
+        uri,
+        mimeType: 'application/json',
+        text: JSON.stringify(payload, null, 2),
       },
     ],
   };
@@ -399,6 +642,7 @@ export function createServer({
               : SUPPORTED_PROTOCOL_VERSION,
           capabilities: {
             tools: {},
+            resources: {},
           },
           serverInfo: SERVER_INFO,
         });
@@ -427,6 +671,25 @@ export function createServer({
             content: [{ type: 'text', text: err.message || String(err) }],
             isError: true,
           });
+        }
+      }
+
+      case 'resources/list':
+        return jsonRpcResult(id, { resources: RESOURCES });
+
+      case 'resources/read': {
+        const uri = params?.uri;
+        if (typeof uri !== 'string' || !uri) {
+          return jsonRpcError(id, -32602, 'Invalid params: missing resource uri');
+        }
+        try {
+          const result = await readResource(uri, config, fetchImpl);
+          return jsonRpcResult(id, result);
+        } catch (err) {
+          if (err instanceof InvalidParamsError || err instanceof ResourceNotFoundError) {
+            return jsonRpcError(id, err.code, err.message);
+          }
+          return jsonRpcError(id, -32603, err.message || String(err));
         }
       }
 
